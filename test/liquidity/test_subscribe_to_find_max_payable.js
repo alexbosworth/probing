@@ -1,4 +1,3 @@
-const {once} = require('events');
 const {promisify} = require('util');
 const strictSame = require('node:assert').strict.deepStrictEqual;
 const test = require('node:test');
@@ -75,6 +74,59 @@ const tests = [
       }],
     }
   },
+  {
+    args: makeArgs({max: 1e5}),
+    description: 'A maximum payable amount is found',
+    expected: {
+      events: [
+        {
+          data: {tokens: 50000},
+          event: 'evaluating',
+        },
+        {
+          data: {
+            maximum: 50001,
+            route: {
+              fee: 0,
+              fee_mtokens: '0',
+              hops: [{
+                channel: '0x0x0',
+                channel_capacity: 1,
+                fee: 0,
+                fee_mtokens: '0',
+                forward: 50000,
+                forward_mtokens: '50000000',
+                public_key: 'a',
+                timeout: 2,
+              }],
+              messages: undefined,
+              mtokens: '50000000',
+              payment: undefined,
+              timeout: 2,
+              tokens: 50000,
+              total_mtokens: undefined,
+            },
+          },
+          event: 'success',
+        },
+      ],
+    },
+  },
+  {
+    args: makeArgs({
+      lnd: {
+        ...makeArgs({}).lnd,
+        router: {
+          buildRoute: ({}, cbk) => cbk('err'),
+          sendToRouteV2: ({}, cbk) => cbk(null, {
+            failure: {code: 'TEMPORARY_CHANNEL_FAILURE'},
+          }),
+        },
+      },
+    }),
+    description: 'A failure is emitted when no amount is payable',
+    expected: {events: [{data: {}, event: 'failure'}]},
+  },
 ];
 
 tests.forEach(({args, description, error, expected}) => {
@@ -93,7 +145,10 @@ tests.forEach(({args, description, error, expected}) => {
       ]
         .forEach(event => sub.on(event, data => events.push({data, event})));
 
-      await nextTick();
+      // Wait for the subscription to finish
+      await new Promise(resolve => {
+        ['error', 'failure', 'success'].forEach(n => sub.once(n, resolve));
+      });
 
       // Make sure that no listener to error doesn't cause an issue
       const sub2 = subscribeToFindMaxPayable(args);
@@ -105,27 +160,4 @@ tests.forEach(({args, description, error, expected}) => {
 
     return;
   });
-});
-
-test('A maximum payable amount is found', async () => {
-  const sub = subscribeToFindMaxPayable(makeArgs({}));
-
-  const [{maximum, route}] = await once(sub, 'success');
-
-  strictSame(maximum > 0, true, 'Got maximum payable amount');
-  strictSame(!!route, true, 'Got route for maximum payable amount');
-});
-
-test('A failure is emitted when no amount is payable', async () => {
-  const args = makeArgs({});
-
-  args.lnd.router.sendToRouteV2 = ({}, cbk) => cbk(null, {
-    failure: {code: 'TEMPORARY_CHANNEL_FAILURE'},
-  });
-
-  const sub = subscribeToFindMaxPayable(args);
-
-  const [failure] = await once(sub, 'failure');
-
-  strictSame(failure, {}, 'Got failure');
 });

@@ -8,7 +8,6 @@ const {getChanInfoResponse} = require('./../fixtures');
 const {getInfoResponse} = require('./../fixtures');
 const {subscribeToMultiPathPay} = require('./../../payments');
 
-const delay = promisify(setTimeout);
 const getInfoRes = () => JSON.parse(JSON.stringify(getInfoResponse));
 const nextTick = promisify(process.nextTick);
 
@@ -915,9 +914,10 @@ tests.forEach(({args, description, error, expected}) => {
       ]
         .forEach(event => sub.on(event, data => events.push({data, event})));
 
-      await nextTick();
-
-      await delay(50);
+      // Wait for the subscription to finish
+      await new Promise(resolve => {
+        ['error', 'failure', 'success'].forEach(n => sub.once(n, resolve));
+      });
 
       // Make sure that no listener to error doesn't cause an issue
       const sub2 = subscribeToMultiPathPay(args);

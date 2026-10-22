@@ -100,7 +100,7 @@ module.exports = ({channels, cltv, lnd, mtokens, timeout, tokens}, cbk) => {
           lnd,
           cltv_delta: cltv,
           mtokens: mtokens || mtokensFromTokens(tokens),
-          outgoing_channel: channels.map(n => n.id).slice().shift().id,
+          outgoing_channel: firstHop.id,
           public_keys: channels.map(n => n.destination),
         },
         (err, res) => {

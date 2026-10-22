@@ -1,5 +1,10 @@
 # Versions
 
+## Version 7.0.2
+
+- `subscribeToFindMaxPayable`: Fix probes not using the first hop channel
+- `subscribeToMultiPathProbe`: Fix probes not using the first hop channel
+
 ## Version 7.0.1
 
 - Node.js 22 or higher is now required

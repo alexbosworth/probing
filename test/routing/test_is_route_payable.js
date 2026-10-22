@@ -203,12 +203,77 @@ const tests = [
     description: 'Invoice is not payable',
     expected: {is_payable: false},
   },
+  {
+    args: {
+      channels: [{
+        capacity: 1,
+        destination: 'b',
+        id: '1x1x1',
+        policies: [
+          {
+            base_fee_mtokens: '1',
+            cltv_delta: 1,
+            fee_rate: 1,
+            is_disabled: false,
+            min_htlc_mtokens: '1',
+            public_key: 'a',
+          },
+          {
+            base_fee_mtokens: '2',
+            cltv_delta: 2,
+            fee_rate: 2,
+            is_disabled: false,
+            min_htlc_mtokens: '2',
+            public_key: 'b',
+          },
+        ],
+      }],
+      cltv: 1,
+      lnd: {
+        default: {
+          deletePayment: ({}, cbk) => cbk(),
+          getInfo: ({}, cbk) => cbk(null, getInfoRes()),
+        },
+        router: {
+          // LND picks some channel to the peer when no channel is specified
+          buildRoute: ({outgoing_chan_id}, cbk) => cbk(null, {
+            route: {
+              hops: [{
+                amt_to_forward_msat: '1',
+                chan_id: outgoing_chan_id || '1',
+                expiry: 1,
+                fee_msat: '1',
+                pub_key: 'b',
+              }],
+              total_amt: 1,
+              total_amt_msat: '1',
+              total_fees: '1',
+              total_fees_msat: '1',
+              total_time_lock: 1,
+            },
+          }),
+          sendToRouteV2: ({}, cbk) => cbk(null, {
+            failure: {code: 'UNKNOWN_PAYMENT_HASH'},
+          }),
+        },
+      },
+      tokens: 1,
+    },
+    description: 'The route is built out through the first hop channel',
+    expected: {channel: '1x1x1'},
+  },
 ];
 
 tests.forEach(({args, description, error, expected}) => {
   return test(description, async () => {
     if (!!error) {
       await rejects(isRoutePayable(args), error, 'Got expected error');
+    } else if (!!expected.channel) {
+      const {route} = await isRoutePayable(args);
+
+      const [firstHop] = route.hops;
+
+      strictSame(firstHop.channel, expected.channel, 'Got first hop channel');
     } else {
       const payable = await isRoutePayable(args);
 
