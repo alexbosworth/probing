@@ -433,3 +433,157 @@ This method is not supported on versions below LND 0.10.0
       }]
     }
 
+## subscribeToStreamingPay
+
+Subscribe to stream a payment as a series of payments
+
+Each payment is sized to the most that a single route can carry, and the
+caller answers these events to make the payments:
+
+`waiting_for_invoice`: Ask the destination for an invoice for `mtokens` and
+call back with the payment request. Call back with `is_amount_too_high` when
+the destination turns the amount down, and smaller amounts will be tried.
+
+`waiting_for_route`: Find a route to the destination, for example with
+`probeForRoute`, and call back with it. Call back without a route to end the
+stream.
+
+`waiting_for_payment`: Pay the route through the same `lnd`, for example with
+`payViaRoutes`, and call back once the attempt is over, whether it settled or
+failed. The outcome of the payment is looked up in `lnd`, and a payment that
+settled is emitted as `paid`. A callback error only ends the stream when `lnd`
+has no record of the payment.
+
+A failed payment makes later payments smaller. A first rejection by the
+destination gets a new invoice for the same amount instead, but every rejection
+counts as a failed payment. The stream ends when there is no route, when the
+invoice or route callback has an error, when the fee budget runs out, or when
+payments fail or invoices expire three times in a row at the same amount.
+Errors carry the totals paid so far. The stream succeeds once less than a
+minimum payment, 100,000 sats by default, is left to pay.
+
+    {
+      [evaluation_delay_ms]: <Evaluation Delay Milliseconds Number>
+      lnd: <Authenticated LND API Object>
+      max_fee_rate: <Max Fee Rate Across All Payments Per Million Number>
+      [max_shard_mtokens]: <Maximum Single Payment Millitokens String>
+      [min_shard_mtokens]: <Smallest Invoice To Ask For Millitokens String>
+      mtokens: <Maximum Total Millitokens To Pay String>
+    }
+
+    @throws
+    <Error Array>
+
+    @returns
+    <EventEmitter Object>
+
+    @event 'error'
+    <Error Array>
+
+    @event 'evaluating'
+    {
+      tokens: <Tokens Number>
+    }
+
+    @event 'paid'
+    {
+      fee_mtokens: <Fee Paid Millitokens String>
+      id: <Payment Hash Hex String>
+      mtokens: <Delivered Millitokens String>
+      secret: <Payment Preimage Hex String>
+    }
+
+    @event 'success'
+    {
+      fee_mtokens: <Total Fees Paid Millitokens String>
+      mtokens: <Total Paid Millitokens String>
+    }
+
+    @event 'waiting_for_invoice' (args, cbk)
+    {
+      mtokens: <Invoice Amount Millitokens String>
+    }
+
+    cbk(err, {
+      [is_amount_too_high]: <Service Turned Down Amount Bool>
+      [request]: <BOLT 11 Payment Request String>
+    })
+
+    @event 'waiting_for_payment' (args, cbk)
+    {
+      id: <Payment Hash Hex String>
+      route: {
+        fee: <Total Fee Tokens To Pay Number>
+        fee_mtokens: <Total Fee Millitokens To Pay String>
+        hops: [{
+          channel: <Standard Format Channel Id String>
+          fee: <Fee Number>
+          fee_mtokens: <Fee Millitokens String>
+          forward: <Forward Tokens Number>
+          forward_mtokens: <Forward Millitokens String>
+          public_key: <Public Key Hex String>
+          timeout: <Timeout Block Height Number>
+        }]
+        mtokens: <Total Millitokens To Pay String>
+        [payment]: <Payment Identifier Hex String>
+        timeout: <Expiration Block Height Number>
+        tokens: <Total Tokens To Pay Number>
+        [total_mtokens]: <Total Millitokens String>
+      }
+    }
+
+    cbk(err)
+
+    @event 'waiting_for_route' (args, cbk)
+    {
+      cltv_delta: <Final CLTV Delta Number>
+      destination: <Destination Public Key Hex String>
+      features: [{
+        bit: <Feature Bit Number>
+      }]
+      max_fee_mtokens: <Maximum Fee For Minimum Payment Millitokens String>
+      mtokens: <Minimum Payment Millitokens String>
+      payment: <Payment Identifier Hex String>
+      [routes]: [[{
+        [base_fee_mtokens]: <Base Routing Fee In Millitokens String>
+        [channel]: <Standard Format Channel Id String>
+        [cltv_delta]: <CLTV Blocks Delta Number>
+        [fee_rate]: <Fee Rate In Millitokens Per Million Number>
+        public_key: <Forward Edge Public Key Hex String>
+      }]]
+      total_mtokens: <Minimum Payment Millitokens String>
+    }
+
+    cbk(err, {
+      [route]: {
+        hops: [{
+          channel: <Standard Format Channel Id String>
+          public_key: <Public Key Hex String>
+        }]
+      }
+    })
+
+Example:
+
+```node
+const {payViaRoutes, probeForRoute} = require('ln-service');
+const {subscribeToStreamingPay} = require('probing');
+
+const sub = subscribeToStreamingPay({lnd, max_fee_rate: 500, mtokens});
+
+// Get an invoice for an amount from the LNURL service
+sub.on('waiting_for_invoice', ({mtokens}, cbk) => getRequest({mtokens}, cbk));
+
+// Find a route to the destination, through the same lnd
+sub.on('waiting_for_route', (args, cbk) => {
+  return probeForRoute({...args, ignore, lnd}, cbk);
+});
+
+// Pay the route, through the same lnd
+sub.on('waiting_for_payment', ({id, route}, cbk) => {
+  return payViaRoutes({id, lnd, routes: [route]}, cbk);
+});
+
+sub.on('error', err => console.error(err));
+sub.on('success', paid => console.log(paid.mtokens, paid.fee_mtokens));
+```

@@ -10,7 +10,7 @@ const {getPoliciesForChannels} = require('./../graph');
 const {isRoutePayable} = require('./../routing');
 const {maxHtlcAcrossRoute} = require('./../graph');
 
-const accuracy = 50000;
+const defaultAccuracy = 50000;
 const defaultAttemptDelayMs = 1000 * 1;
 const {isArray} = Array;
 const from = 1;
@@ -20,7 +20,10 @@ const to = tokens => Math.max(2, tokens - Math.round(Math.random() * 20000));
 
 /** Find max routable
 
+  A given minimum is probed first, and the search goes up from it if it pays
+
   {
+    [accuracy]: <Search Precision Tokens Number>
     cltv: <Final CLTV Delta Number>
     [delay]: <Attempt Delay Milliseconds Number>
     emitter: <EventEmitter Object>
@@ -31,6 +34,8 @@ const to = tokens => Math.max(2, tokens - Math.round(Math.random() * 20000));
     lnd: <Authenticated LND API Object>
     logger: <Winston Logger Object>
     max: <Max Attempt Tokens Number>
+    [minimum]: <Minimum To Probe First Tokens Number>
+    [payment]: <Payment Identifier Hex String>
     [request]: <BOLT 11 Payment Request String>
     [routes]: [[{
       base_fee_mtokens: <Base Routing Fee In Millitokens Number>
@@ -44,6 +49,7 @@ const to = tokens => Math.max(2, tokens - Math.round(Math.random() * 20000));
   @returns via cbk or Promise
   {
     [maximum]: <Maximum Routeable Tokens Number>
+    [minimum_fee_mtokens]: <Route Fee At Known Minimum Millitokens String>
     [route]: {
       fee: <Route Fee Tokens Number>
       fee_mtokens: <Route Fee Millitokens String>
@@ -63,12 +69,24 @@ const to = tokens => Math.max(2, tokens - Math.round(Math.random() * 20000));
   }
 */
 module.exports = (args, cbk) => {
+  const accuracy = args.accuracy || defaultAccuracy;
   const {cltv, delay, emitter, hops, lnd, max, request, routes} = args;
+  const isKnownMinimum = args.minimum !== undefined;
+
+  const attemptDelayMs = delay || defaultAttemptDelayMs;
 
   return new Promise((resolve, reject) => {
     return asyncAuto({
       // Check arguments
       validate: cbk => {
+        if (!(accuracy > Number())) {
+          return cbk([400, 'ExpectedPositiveAccuracyToFindMaxPayable']);
+        }
+
+        if (isKnownMinimum && !(args.minimum > Number())) {
+          return cbk([400, 'ExpectedPositiveMinimumToFindMaxPayable']);
+        }
+
         if (!cltv) {
           return cbk([400, 'ExpectedFinalCltvToFindMaxPayable']);
         }
@@ -110,39 +128,129 @@ module.exports = (args, cbk) => {
       // Determine if route is payable with a reasonable amount
       isMinimallyPayable: ['getChannels', ({getChannels}, cbk) => {
         const {channels} = getChannels;
-        const tokens = to(accuracy);
 
-        return isRoutePayable({channels, cltv, lnd, tokens}, cbk);
+        // A known minimum is probed exactly, otherwise a varied small amount
+        const tokens = isKnownMinimum ? args.minimum : to(accuracy);
+
+        // A known minimum is the first amount evaluated
+        if (isKnownMinimum) {
+          emitter.emit('evaluating', {tokens});
+        }
+
+        return isRoutePayable({
+          channels,
+          cltv,
+          lnd,
+          tokens,
+          payment: args.payment,
+        },
+        cbk);
+      }],
+
+      // The most to try is the max that fits within the route max HTLC
+      highest: ['getChannels', ({getChannels}, cbk) => {
+        const routeMax = maxHtlcAcrossRoute({channels: getChannels.channels});
+
+        return cbk(null, min(routeMax.max_htlc_tokens, max));
+      }],
+
+      // Try the most first when searching up from a known minimum
+      tryHighest: [
+        'getChannels',
+        'highest',
+        'isMinimallyPayable',
+        ({getChannels, highest, isMinimallyPayable}, cbk) =>
+      {
+        // Exit early when there is no payable minimum to search up from
+        if (!isKnownMinimum || !isMinimallyPayable.is_payable) {
+          return cbk(null, {});
+        }
+
+        // Exit early when there is no room above the minimum
+        if (highest <= args.minimum) {
+          return cbk(null, {});
+        }
+
+        emitter.emit('evaluating', {tokens: highest});
+
+        return isRoutePayable({
+          cltv,
+          lnd,
+          channels: getChannels.channels,
+          payment: args.payment,
+          tokens: highest,
+        },
+        cbk);
+      }],
+
+      // Wait after trying the most, before searching any further
+      delayAfterHighest: ['tryHighest', ({tryHighest}, cbk) => {
+        // Exit early when the most was not tried
+        if (tryHighest.is_payable === undefined) {
+          return cbk();
+        }
+
+        // Exit early when the most is payable, since nothing else is probed
+        if (!!tryHighest.is_payable) {
+          return cbk();
+        }
+
+        return setTimeout(cbk, attemptDelayMs);
       }],
 
       // Find maximum
       findMax: [
+        'delayAfterHighest',
         'getChannels',
+        'highest',
         'isMinimallyPayable',
-        ({getChannels, isMinimallyPayable}, cbk) =>
+        'tryHighest',
+        ({getChannels, highest, isMinimallyPayable, tryHighest}, cbk) =>
       {
         if (!isMinimallyPayable.is_payable) {
           return cbk(null, {maximum: Number()});
         }
 
-        const attemptDelayMs = delay || defaultAttemptDelayMs;
+        // Exit early when the most that could be tried is payable
+        if (!!tryHighest.route) {
+          return cbk(null, {
+            maximum: highest,
+            minimum_fee_mtokens: isMinimallyPayable.route.fee_mtokens,
+            route: tryHighest.route,
+          });
+        }
+
         const {channels} = getChannels;
-        let isPayable = false;
-        const routeMax = maxHtlcAcrossRoute({channels});
+        const limit = Math.max(accuracy + accuracy, to(highest));
         const routes = [];
 
-        const limit = Math.max(
-          accuracy + accuracy,
-          to(min(routeMax.max_htlc_tokens, max))
-        );
+        // A known minimum is payable and the search goes up from it
+        let isPayable = isKnownMinimum ? args.minimum : false;
 
-        return getMaximum({accuracy, from, to: limit}, ({cursor}, cbk) => {
+        if (isKnownMinimum) {
+          routes.push(isMinimallyPayable.route);
+        }
+
+        // Without a known minimum the search is up to a varied upper limit
+        const range = {
+          from: isKnownMinimum ? args.minimum : from,
+          to: isKnownMinimum ? Math.max(args.minimum, highest) : limit,
+        };
+
+        return getMaximum({accuracy, ...range}, ({cursor}, cbk) => {
           const tokens = cursor;
 
           // Emit evaluating
           emitter.emit('evaluating', {tokens});
 
-          return isRoutePayable({channels, cltv, lnd, tokens}, (err, res) => {
+          return isRoutePayable({
+            channels,
+            cltv,
+            lnd,
+            tokens,
+            payment: args.payment,
+          },
+          (err, res) => {
             // Exit early when there is an error probing the route
             if (!!err) {
               return cbk(err);
@@ -167,6 +275,15 @@ module.exports = (args, cbk) => {
           }
 
           const [route] = routes.sort((a, b) => a.tokens - b.tokens).reverse();
+
+          // Exit early with the most that was payable above a known minimum
+          if (isKnownMinimum) {
+            return cbk(null, {
+              route,
+              maximum: isPayable,
+              minimum_fee_mtokens: isMinimallyPayable.route.fee_mtokens,
+            });
+          }
 
           return cbk(null, {route, maximum: res.maximum});
         });

@@ -5,6 +5,7 @@ const test = require('node:test');
 const findMaxPayable = require('./../../liquidity/find_max_payable');
 const {getInfoResponse} = require('./../fixtures');
 
+const bufferAsHex = buffer => buffer.toString('hex');
 const getInfoRes = () => JSON.parse(JSON.stringify(getInfoResponse));
 const {min} = Math;
 
@@ -61,7 +62,7 @@ const makeArgs = overrides => {
   return args;
 };
 
-const makeLnd = ({policies, sends}) => {
+const makeLnd = ({payment, policies, sends}) => {
   let chanInfoCalls = 0;
   let sendCalls = 0;
 
@@ -103,7 +104,18 @@ const makeLnd = ({policies, sends}) => {
     },
     router: {
       buildRoute: ({}, cbk) => cbk('err'),
-      sendToRouteV2: (args, cbk) => {
+      sendToRouteV2: ({route}, cbk) => {
+        const [finalHop] = route.hops.slice().reverse();
+
+        const record = finalHop.mpp_record;
+
+        const addr = !record ? undefined : bufferAsHex(record.payment_addr);
+
+        // A probe without the expected payment identifier fails
+        if (!!payment && addr !== payment) {
+          return cbk(null, {failure: {code: 'TEMPORARY_CHANNEL_FAILURE'}});
+        }
+
         const codes = sends || ['UNKNOWN_PAYMENT_HASH'];
 
         const code = codes[min(sendCalls++, codes.length - 1)];
@@ -115,6 +127,11 @@ const makeLnd = ({policies, sends}) => {
 };
 
 const tests = [
+  {
+    args: makeArgs({accuracy: -1}),
+    description: 'A positive accuracy is required',
+    error: [400, 'ExpectedPositiveAccuracyToFindMaxPayable'],
+  },
   {
     args: makeArgs({cltv: undefined}),
     description: 'A final cltv is required',
@@ -164,6 +181,19 @@ const tests = [
   {
     args: makeArgs({}),
     description: 'Get maximum finds rough maximum',
+    expected: {maximum: 999000},
+  },
+  {
+    args: makeArgs({
+      lnd: makeLnd({payment: '03'.repeat(32)}),
+      payment: '03'.repeat(32),
+    }),
+    description: 'Get maximum probes with the payment identifier',
+    expected: {maximum: 999000},
+  },
+  {
+    args: makeArgs({accuracy: 100000}),
+    description: 'Get maximum finds a maximum to a specified accuracy',
     expected: {maximum: 999000},
   },
   {

@@ -1,5 +1,10 @@
 # Versions
 
+## Version 7.1.0
+
+- `subscribeToStreamingPay`: Add method to stream a payment to a destination
+    that makes invoices on demand
+
 ## Version 7.0.2
 
 - `subscribeToFindMaxPayable`: Fix probes not using the first hop channel
@@ -27,7 +32,7 @@
 
 ## Version 2.0.6
 
-Node.js 12.20.0 or higher is now required
+- Node.js 12.20.0 or higher is now required
 
 ## Version 1.3.6
 

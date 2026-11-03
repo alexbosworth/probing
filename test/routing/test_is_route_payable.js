@@ -5,6 +5,7 @@ const test = require('node:test');
 const {getInfoResponse} = require('./../fixtures');
 const isRoutePayable = require('./../../routing/is_route_payable');
 
+const bufferAsHex = buffer => buffer.toString('hex');
 const getInfoRes = () => JSON.parse(JSON.stringify(getInfoResponse));
 
 const tests = [
@@ -202,6 +203,62 @@ const tests = [
     },
     description: 'Invoice is not payable',
     expected: {is_payable: false},
+  },
+  {
+    args: {
+      channels: [{
+        capacity: 1,
+        destination: 'b',
+        id: '0x0x0',
+        policies: [
+          {
+            base_fee_mtokens: '1',
+            cltv_delta: 1,
+            fee_rate: 1,
+            is_disabled: false,
+            min_htlc_mtokens: '1',
+            public_key: 'a',
+          },
+          {
+            base_fee_mtokens: '2',
+            cltv_delta: 2,
+            fee_rate: 2,
+            is_disabled: false,
+            min_htlc_mtokens: '2',
+            public_key: 'b',
+          },
+        ],
+      }],
+      cltv: 1,
+      lnd: {
+        default: {
+          deletePayment: ({}, cbk) => cbk(),
+          getInfo: ({}, cbk) => cbk(null, getInfoRes()),
+        },
+        router: {
+          buildRoute: ({}, cbk) => cbk('err'),
+          sendToRouteV2: ({route}, cbk) => {
+            const [finalHop] = route.hops.slice().reverse();
+
+            const record = finalHop.mpp_record;
+
+            // A probe has the payment identifier with itself as the total
+            const addr = bufferAsHex(record.payment_addr);
+            const isTotal = record.total_amt_msat === '1000';
+
+            const isExpected = addr === '03'.repeat(32) && isTotal;
+
+            const code = isExpected ? 'UNKNOWN_PAYMENT_HASH' : 'TEMP_FAILURE';
+
+            return cbk(null, {failure: {code}});
+          },
+        },
+      },
+      payment: '03'.repeat(32),
+      tokens: 1,
+    },
+    description: 'A probe can carry a payment identifier',
+    expected: {is_payable: true},
   },
   {
     args: {

@@ -32,6 +32,7 @@ const payWithTimeout = timeout => asyncTimeout(payViaRoutes, timeout);
     cltv: <Final CLTV Delta Number>
     lnd: <Authenticated LND API Object>
     [mtokens]: <Payable Millitokens String>
+    [payment]: <Payment Identifier Hex String>
     timeout: <Path Attempt Timeout Milliseconds Number>
     [tokens]: <Payable Tokens Number>
   }
@@ -65,24 +66,24 @@ const payWithTimeout = timeout => asyncTimeout(payViaRoutes, timeout);
     }
   }
 */
-module.exports = ({channels, cltv, lnd, mtokens, timeout, tokens}, cbk) => {
+module.exports = (args, cbk) => {
   return new Promise((resolve, reject) => {
     return asyncAuto({
       // Check arguments
       validate: cbk => {
-        if (!isArray(channels)) {
+        if (!isArray(args.channels)) {
           return cbk([400, 'ExpectedArrayOfChannelsToTestRoutePayable']);
         }
 
-        if (!cltv) {
+        if (!args.cltv) {
           return cbk([400, 'ExpectedFinalCltvDeltaToTestRoutePayable']);
         }
 
-        if (!lnd) {
+        if (!args.lnd) {
           return cbk([400, 'ExpectedLndToTestRoutePayable']);
         }
 
-        if (!mtokens && !tokens) {
+        if (!args.mtokens && !args.tokens) {
           return cbk([400, 'ExpectedMTokensOrTokensToTestRoutePayable']);
         }
 
@@ -90,18 +91,25 @@ module.exports = ({channels, cltv, lnd, mtokens, timeout, tokens}, cbk) => {
       },
 
       // Get current height
-      getHeight: cbk => getWalletInfo({lnd}, cbk),
+      getHeight: cbk => getWalletInfo({lnd: args.lnd}, cbk),
+
+      // The amount to send, which is the total when there is a payment id
+      amount: ['validate', ({}, cbk) => {
+        return cbk(null, args.mtokens || mtokensFromTokens(args.tokens));
+      }],
 
       // Build a route
-      getRoute: ['validate', ({}, cbk) => {
-        const [firstHop] = channels;
+      getRoute: ['amount', ({amount}, cbk) => {
+        const [firstHop] = args.channels;
 
         return getRouteThroughHops({
-          lnd,
-          cltv_delta: cltv,
-          mtokens: mtokens || mtokensFromTokens(tokens),
+          cltv_delta: args.cltv,
+          lnd: args.lnd,
+          mtokens: amount,
           outgoing_channel: firstHop.id,
-          public_keys: channels.map(n => n.destination),
+          payment: args.payment,
+          public_keys: args.channels.map(n => n.destination),
+          total_mtokens: !!args.payment ? amount : undefined,
         },
         (err, res) => {
           // Exit early when there is an error and use local route calculation
@@ -114,12 +122,14 @@ module.exports = ({channels, cltv, lnd, mtokens, timeout, tokens}, cbk) => {
       }],
 
       // Assemble route
-      route: ['getHeight', ({getHeight}, cbk) => {
+      route: ['amount', 'getHeight', ({amount, getHeight}, cbk) => {
         const {route} = routeFromChannels({
-          channels,
-          cltv_delta: cltv,
+          channels: args.channels,
+          cltv_delta: args.cltv,
           height: getHeight.current_block_height,
-          mtokens: mtokens || mtokensFromTokens(tokens),
+          mtokens: amount,
+          payment: args.payment,
+          total_mtokens: !!args.payment ? amount : undefined,
         });
 
         return cbk(null, route);
@@ -127,8 +137,8 @@ module.exports = ({channels, cltv, lnd, mtokens, timeout, tokens}, cbk) => {
 
       // Attempt the route
       attempt: ['getRoute', 'route', ({getRoute, route}, cbk) => {
-        return payWithTimeout(timeout || pathfindingTimeoutMs)({
-          lnd,
+        return payWithTimeout(args.timeout || pathfindingTimeoutMs)({
+          lnd: args.lnd,
           pathfinding_timeout: pathfindingTimeoutMs,
           routes: [getRoute || route],
         },
