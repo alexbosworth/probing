@@ -34,7 +34,7 @@ const slowResponseMs = 2500;
 const smallMaxHtlc = '150000000';
 const stoppedAt = Date.UTC(2026, 0, 1);
 const sumOf = arr => arr.reduce((a, b) => a + BigInt(b), BigInt(Number()));
-const us = `02${'11'.repeat(32)}`;
+const us = `02${'12'.repeat(32)}`;
 const waitForEnd = sub => new Promise(resolve => {
   return ['error', 'success'].forEach(event => sub.once(event, resolve));
 });

@@ -14,11 +14,11 @@
   "dependencies": {
     "async": "3.2.6",
     "asyncjs-util": "1.2.12",
-    "ln-service": "60.1.9"
+    "ln-service": "61.1.0"
   },
   "description": "Lightning Network probing utilities",
   "devDependencies": {
-    "ln-docker-daemons": "8.1.4"
+    "ln-docker-daemons": "9.1.0"
   },
   "engines": {
     "node": ">=22"
@@ -47,5 +47,5 @@
     "test": "node --experimental-test-coverage --test 'test/!(integration)/**/*.js'",
     "integration-tests": "node --test 'test/integration/*.js'"
   },
-  "version": "7.1.0"
+  "version": "7.1.1"
 }

@@ -1,6 +1,6 @@
 # Versions
 
-## Version 7.1.0
+## Version 7.1.1
 
 - `subscribeToStreamingPay`: Add method to stream a payment to a destination
     that makes invoices on demand
