@@ -1,3 +1,4 @@
+const EventEmitter = require('events');
 const {once} = require('events');
 const {promisify} = require('util');
 const strictSame = require('node:assert').strict.deepStrictEqual;
@@ -6,10 +7,41 @@ const {throws} = require('node:assert').strict;
 
 const {getChanInfoResponse} = require('./../fixtures');
 const {getInfoResponse} = require('./../fixtures');
+const {makeRpcPayment} = require('./../fixtures');
 const {subscribeToMultiPathPay} = require('./../../payments');
 
+const getChanInfoRes = () => JSON.parse(JSON.stringify(getChanInfoResponse));
 const getInfoRes = () => JSON.parse(JSON.stringify(getInfoResponse));
+const lookupDestination = [
+  '031b84c5567b126440995d3ed5aaba0565d71e18',
+  '34604819ff9c17f5e9d5dd078f',
+].join(String());
+const lookupSecret = '01'.repeat(32);
 const nextTick = promisify(process.nextTick);
+const notInitiatedErr = {details: `payment isn't initiated`};
+const paymentId = Buffer.alloc(32).toString('hex');
+
+// Make a method to track a payment where LND emits each given status in turn
+const makeTrackPayment = ({error, statuses}) => {
+  return ({}) => {
+    const emitter = new EventEmitter();
+
+    emitter.cancel = () => {};
+
+    process.nextTick(() => {
+      // Exit early when looking up the payment fails
+      if (!!error) {
+        return emitter.emit('error', error);
+      }
+
+      return statuses.forEach(status => {
+        return emitter.emit('data', makeRpcPayment({status, id: paymentId}));
+      });
+    });
+
+    return emitter;
+  };
+};
 
 const makeLnd = overrides => {
   const lnd = {
@@ -286,6 +318,48 @@ const makeSuccessEvent = ({}) => {
   return event;
 };
 
+const makeLookupSuccessEvent = ({}) => {
+  const route = {
+    fee: 0,
+    fee_mtokens: '0',
+    hops: [{
+      channel: '0x0x1',
+      fee: 0,
+      fee_mtokens: '0',
+      forward: 100000,
+      forward_mtokens: '100000000',
+      public_key: lookupDestination,
+      timeout: 145,
+    }],
+    mtokens: '100000000',
+    payment: undefined,
+    timeout: 145,
+    tokens: 100000,
+    total_mtokens: undefined,
+  };
+
+  const event = {
+    data: {
+      routes: [{
+        route,
+        confirmed_at: '1970-01-01T00:00:02.000Z',
+        fee: 0,
+        fee_mtokens: '0',
+        hops: route.hops,
+        id: paymentId,
+        mtokens: '100000000',
+        safe_fee: undefined,
+        safe_tokens: undefined,
+        secret: lookupSecret,
+        tokens: 100000,
+      }],
+    },
+    event: 'success',
+  };
+
+  return event;
+};
+
 const tests = [
   {
     args: makeArgs({destination: undefined}),
@@ -364,6 +438,7 @@ const tests = [
         router: {
           buildRoute: ({}, cbk) => cbk('err'),
           sendToRouteV2: (args, cbk) => cbk('err'),
+          trackPaymentV2: makeTrackPayment({error: notInitiatedErr}),
         },
       }),
       max_attempts: 1,
@@ -373,6 +448,132 @@ const tests = [
       events: [
         makePayingEvent({}),
         {data: {}, event: 'failure'},
+      ],
+    },
+  },
+  {
+    args: makeArgs({
+      lnd: makeLnd({
+        router: {
+          buildRoute: ({}, cbk) => cbk('err'),
+          sendToRouteV2: (args, cbk) => cbk('err'),
+          trackPaymentV2: makeTrackPayment({statuses: ['FAILED']}),
+        },
+      }),
+    }),
+    description: 'A payment with a send error that failed in LND is a failure',
+    expected: {
+      events: [
+        makePayingEvent({}),
+        {data: {}, event: 'failure'},
+      ],
+    },
+  },
+  {
+    args: makeArgs({
+      lnd: makeLnd({
+        router: {
+          buildRoute: ({}, cbk) => cbk('err'),
+          sendToRouteV2: (args, cbk) => cbk('err'),
+          trackPaymentV2: makeTrackPayment({statuses: ['SUCCEEDED']}),
+        },
+      }),
+    }),
+    description: 'A payment with a send error that settled in LND is paid',
+    expected: {
+      events: [
+        makePayingEvent({}),
+        {data: {secret: lookupSecret}, event: 'paid'},
+        makeLookupSuccessEvent({}),
+      ],
+    },
+  },
+  {
+    args: makeArgs({
+      lnd: makeLnd({
+        router: {
+          buildRoute: ({}, cbk) => cbk('err'),
+          sendToRouteV2: (args, cbk) => {
+            const [firstHop] = args.route.hops;
+
+            // The send on one of the channels has an error
+            if (firstHop.chan_id === '4') {
+              return cbk('err');
+            }
+
+            return cbk(null, {preimage: Buffer.alloc(32)});
+          },
+          trackPaymentV2: makeTrackPayment({statuses: ['SUCCEEDED']}),
+        },
+      }),
+      mtokens: '2000',
+      paths: [
+        {
+          channels: ['0x0x1'],
+          fee: 2,
+          fee_mtokens: '2000',
+          liquidity: 1,
+          relays: ['a'],
+        },
+        {
+          channels: ['0x0x4'],
+          fee: 1,
+          fee_mtokens: '1000',
+          liquidity: 1,
+          relays: ['a'],
+        },
+      ],
+    }),
+    description: 'A path with a send error is in the routes that LND paid',
+    expected: {
+      events: ['paying', 'paying', 'paid', 'path_success', 'success'],
+      routes: 1,
+    },
+  },
+  {
+    args: makeArgs({
+      lnd: makeLnd({
+        router: {
+          buildRoute: ({}, cbk) => cbk('err'),
+          sendToRouteV2: (args, cbk) => cbk('err'),
+          trackPaymentV2: makeTrackPayment({error: 'err'}),
+        },
+      }),
+    }),
+    description: 'A send error with a failed lookup is not tried again',
+    expected: {
+      events: [
+        makePayingEvent({}),
+        {
+          data: [503, 'UnknownOutcomeOfMultiPathPayment', {
+            err: [503, 'UnexpectedGetPaymentError', {err: 'err'}],
+          }],
+          event: 'error',
+        },
+      ],
+    },
+  },
+  {
+    args: makeArgs({
+      lnd: makeLnd({
+        router: {
+          buildRoute: ({}, cbk) => cbk('err'),
+          sendToRouteV2: (args, cbk) => cbk('err'),
+          trackPaymentV2: makeTrackPayment({statuses: []}),
+        },
+      }),
+      lookup_timeout_ms: 1,
+    }),
+    description: 'A send error with no status from LND is not tried again',
+    expected: {
+      events: [
+        makePayingEvent({}),
+        {
+          data: [503, 'UnknownOutcomeOfMultiPathPayment', {
+            err: [503, 'TimedOutWaitingForOutcomeOfPayment'],
+          }],
+          event: 'error',
+        },
       ],
     },
   },
@@ -490,6 +691,50 @@ const tests = [
     expected: {
       events: [{
         data: [503, 'ExceededMaxFeeLimit', {required_fee: 0}],
+        event: 'error',
+      }],
+    },
+  },
+  {
+    args: makeArgs({
+      lnd: makeLnd({
+        default: {
+          getChanInfo: ({}, cbk) => {
+            const res = getChanInfoRes();
+
+            // Forwarding costs a token on every channel
+            res.node1_policy.fee_base_msat = '1000';
+            res.node2_policy.fee_base_msat = '1000';
+
+            return cbk(null, res);
+          },
+          getInfo: ({}, cbk) => cbk(null, getInfoRes()),
+          listChannels: ({}, cbk) => cbk(null, {channels: []}),
+        },
+      }),
+      max_fee: 1,
+      mtokens: '2000',
+      paths: [
+        {
+          channels: ['0x0x1', '0x0x2'],
+          fee: 1,
+          fee_mtokens: '1000',
+          liquidity: 1,
+          relays: ['a', 'b'],
+        },
+        {
+          channels: ['0x0x3', '0x0x4'],
+          fee: 1,
+          fee_mtokens: '1000',
+          liquidity: 1,
+          relays: ['a', 'b'],
+        },
+      ],
+    }),
+    description: 'Nothing is paid when shards together exceed the maximum fee',
+    expected: {
+      events: [{
+        data: [503, 'ExceededMaxFeeLimit', {required_fee: 2}],
         event: 'error',
       }],
     },
@@ -923,6 +1168,16 @@ tests.forEach(({args, description, error, expected}) => {
       const sub2 = subscribeToMultiPathPay(args);
 
       await nextTick();
+
+      // Exit early when only the names of the events are expected
+      if (expected.routes !== undefined) {
+        const [success] = events.filter(n => n.event === 'success');
+
+        strictSame(events.map(n => n.event), expected.events, 'Got events');
+        strictSame(success.data.routes.length, expected.routes, 'Got routes');
+
+        return;
+      }
 
       strictSame(events, expected.events, 'Got expected events');
     }

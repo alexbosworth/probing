@@ -1,11 +1,14 @@
 const EventEmitter = require('events');
 
+const asyncAuto = require('async/auto');
 const asyncMap = require('async/map');
+const asyncReflect = require('async/reflect');
 const asyncRetry = require('async/retry');
 const asyncWhilst = require('async/whilst');
 const {subscribeToPayViaRoutes} = require('ln-service');
 
 const getRouteForPayment = require('./get_route_for_payment');
+const getSentPaymentOutcome = require('./get_sent_payment_outcome');
 const mtokensForMultiPathPayment = require('./mtokens_for_multi_path_payment');
 const sortMultiplePaymentPaths = require('./sort_multiple_payment_paths');
 
@@ -18,6 +21,7 @@ const millitokensAsTokens = n => Number(BigInt(n) / BigInt(1e3));
 const {nextTick} = process;
 const sumTokens = arr => arr.reduce((sum, n) => sum + n, Number());
 const tokensAsMillitokens = tokens => BigInt(tokens) * BigInt(1e3);
+const unknownOutcomeError = 'UnknownOutcomeOfMultiPathPayment';
 
 /** Subscribe to a payment over multiple paths
 
@@ -26,6 +30,7 @@ const tokensAsMillitokens = tokens => BigInt(tokens) * BigInt(1e3);
     destination: <Destination Public Key Hex String>
     id: <Payment Hash Hex String>
     lnd: <Authenticated LND API Object>
+    [lookup_timeout_ms]: <Wait For Payment Status Milliseconds Number>
     [max_attempts]: <Maximum Routing Failure Retries Number>
     max_fee: <Maximum Total Fee Tokens>
     [max_timeout]: <Maximum Payment Expiration Height Number>
@@ -240,12 +245,14 @@ module.exports = args => {
   const paths = sorted.map((path, index) => ({index, path}));
 
   nextTick(() => {
-    return asyncRetry({times}, cbk => {
+    // An attempt with an unknown outcome is never tried again
+    const errorFilter = ([, message]) => message !== unknownOutcomeError;
+
+    return asyncRetry({errorFilter, times}, cbk => {
       const attemptFailures = [];
-      const failed = [];
-      const fees = [];
       const paid = [];
       const paying = [];
+      const unknown = [];
       const toPay = paths.filter(path => !ignore.includes(path.index));
 
       const maximum = sumTokens(toPay.map(n => n.path.liquidity));
@@ -254,7 +261,8 @@ module.exports = args => {
         return cbk([400, 'ExceededMaximumPathsLiquidity', {maximum}]);
       }
 
-      return asyncMap(toPay, ({index, path}, cbk) => {
+      // Split the payment up across the paths
+      toPay.forEach(({index, path}) => {
         // Calculate how many mtokens should be used on this path
         const {mtokens} = mtokensForMultiPathPayment({
           paying,
@@ -264,46 +272,53 @@ module.exports = args => {
 
         // Exit early when there is no more in-flight liquidity needed
         if (!mtokens) {
-          return cbk();
+          return;
         }
 
-        // Identify sent payments by their array index
-        const id = paying.length;
+        return paying.push({index, mtokens, path});
+      });
 
-        const payment = {id, mtokens, path};
+      return asyncAuto({
+        // Calculate the routes for all the paths before paying on any of them
+        getRoutes: cbk => {
+          return asyncMap(paying, (payment, cbk) => {
+            return getRouteForPayment({
+              failures,
+              cltv_delta: args.cltv_delta || defaultCltvDelta,
+              destination: args.destination,
+              lnd: args.lnd,
+              mtokens: payment.mtokens,
+              path: payment.path,
+              payment: args.payment,
+              routes: args.routes,
+              total_mtokens: args.mtokens,
+            },
+            (err, res) => {
+              // Exit early when there is an error getting the route
+              if (!!err) {
+                return cbk(err);
+              }
 
-        // Mark the payment as being in flight
-        paying.push(payment);
-
-        // Calculate the route for this path
-        return getRouteForPayment({
-          failures,
-          mtokens,
-          path,
-          cltv_delta: args.cltv_delta || defaultCltvDelta,
-          destination: args.destination,
-          lnd: args.lnd,
-          payment: args.payment,
-          routes: args.routes,
-          total_mtokens: args.mtokens,
+              return cbk(null, {payment, route: res.route});
+            });
+          },
+          cbk);
         },
-        (err, res) => {
-          // Exit early when there is an error getting the route
-          if (!!err) {
-            return cbk(err);
-          }
 
-          const {timeout} = res.route;
+        // Check the limits while there is still nothing in flight
+        checkLimits: ['getRoutes', ({getRoutes}, cbk) => {
+          const routes = getRoutes.map(n => n.route);
 
-          if (!!args.max_timeout && timeout > args.max_timeout) {
+          const [timeout] = routes.map(n => n.timeout).filter(timeout => {
+            return !!args.max_timeout && timeout > args.max_timeout;
+          });
+
+          if (timeout !== undefined) {
             return cbk([503, 'ExceededMaxCltvLimit', {timeout}]);
           }
 
-          fees.push({id, fee_mtokens: res.route.fee_mtokens});
-
-          // Recalculate required total fee millitokens
-          const required = fees
-            .filter(n => !failed.includes(n.id))
+          // Total fee millitokens required across all the routes
+          const required = routes
             .map(n => BigInt(n.fee_mtokens))
             .reduce((sum, n) => sum + n, BigInt(Number()))
             .toString();
@@ -315,75 +330,133 @@ module.exports = args => {
             return cbk([503, 'ExceededMaxFeeLimit', {required_fee: needed}]);
           }
 
-          // Put the payment into flight
-          const sub = subscribeToPayViaRoutes({
-            id: args.id,
-            lnd: args.lnd,
-            routes: [res.route],
-          });
+          return cbk();
+        }],
 
-          sub.on('error', err => {
-            failed.push(id);
+        // Pay on all the routes and wait until every payment is resolved
+        pay: ['checkLimits', 'getRoutes', ({getRoutes}, cbk) => {
+          return asyncMap(getRoutes, ({payment, route}, cbk) => {
+            // Put the payment into flight
+            const sub = subscribeToPayViaRoutes({
+              id: args.id,
+              lnd: args.lnd,
+              routes: [route],
+            });
 
-            return cbk();
-          });
+            // Continue when it is not known if the payment was sent
+            sub.on('error', err => {
+              unknown.push(payment);
 
-          // Continue when the payment failed
-          sub.on('failure', () => {
-            return cbk();
-          });
+              return cbk();
+            });
 
-          // Announce that a route is going out
-          sub.on('paying', ({route}) => emitter.emit('paying', {route}));
+            // Continue when the payment failed
+            sub.on('failure', () => {
+              return cbk();
+            });
 
-          // The route ended in a failure
-          sub.on('routing_failure', failure => {
-            attemptFailures.push(failure);
+            // Announce that a route is going out
+            sub.on('paying', ({route}) => emitter.emit('paying', {route}));
 
-            // Exit early when the overall payment entered terminal condition
-            if (failure.reason === 'MppTimeout') {
+            // The route ended in a failure
+            sub.on('routing_failure', failure => {
+              attemptFailures.push(failure);
+
+              // Exit early when the overall payment entered terminal condition
+              if (failure.reason === 'MppTimeout') {
+                return;
+              }
+
+              // Exit early when the payment is rejected
+              if (failure.reason === 'UnknownPaymentHash') {
+                return;
+              }
+
+              ignore.push(payment.index);
+
+              // Record specific routing failure details
+              failures.push(failure);
+
+              // Notify listeners that a path failed
+              emitter.emit('routing_failure', failure);
+
               return;
-            }
+            });
 
-            // Exit early when the payment is rejected
-            if (failure.reason === 'UnknownPaymentHash') {
-              return;
-            }
+            // The route ended in a success
+            sub.on('success', success => {
+              // Announce the first successful shard that indicates payment
+              if (!paid.length) {
+                emitter.emit('paid', {secret: success.secret});
+              }
 
-            ignore.push(index);
+              // Record that this payment was completed
+              paid.push(payment);
 
-            // Record specific routing failure details
-            failures.push(failure);
+              // Announce a path was successful
+              emitter.emit('path_success', {success});
 
-            // Record failure of this path
-            failed.push(id);
-
-            // Notify listeners that a path failed
-            emitter.emit('routing_failure', failure);
+              return cbk(null, success);
+            });
 
             return;
-          });
+          },
+          cbk);
+        }],
 
-          // The route ended in a success
-          sub.on('success', success => {
-            // Announce the first successful shard that indicates payment
-            if (!paid.length) {
-              emitter.emit('paid', {secret: success.secret});
-            }
+        // Look the payment up in LND when a payment may or may not be sent
+        getOutcome: ['pay', ({}, cbk) => {
+          // Exit early when every payment is known to be settled or failed
+          if (!unknown.length) {
+            return cbk(null, {value: {}});
+          }
 
-            // Record that this payment was completed
-            paid.push(payment);
-
-            // Announce a path was successful
-            emitter.emit('path_success', {success});
-
-            return cbk(null, success);
-          });
-
-          return;
-        });
+          return asyncReflect(getSentPaymentOutcome)({
+            id: args.id,
+            lnd: args.lnd,
+            timeout_ms: args.lookup_timeout_ms,
+          },
+          cbk);
+        }],
       },
       (err, res) => {
+        // Exit early on an error, which only happens with nothing in flight
+        if (!!err) {
+          return cbk(err);
+        }
+
+        // Exit with error when what was sent could still be in flight
+        if (!!res.getOutcome.error) {
+          return cbk([503, unknownOutcomeError, {err: res.getOutcome.error}]);
+        }
+
+        const {payment} = res.getOutcome.value;
+
+        // Exit early when LND shows that the payment settled
+        if (!!payment) {
+          // Announce the payment when no path announced it
+          if (!paid.length) {
+            emitter.emit('paid', {secret: payment.secret});
+          }
+
+          // The paths that LND paid over are the routes of the payment
+          const routes = payment.paths.map(route => ({
+            route,
+            confirmed_at: payment.confirmed_at,
+            fee: route.fee,
+            fee_mtokens: route.fee_mtokens,
+            hops: route.hops,
+            id: payment.id,
+            mtokens: route.mtokens,
+            safe_fee: route.safe_fee,
+            safe_tokens: route.safe_tokens,
+            secret: payment.secret,
+            tokens: route.tokens,
+          }));
+
+          return cbk(null, {routes});
+        }
+
         // Exit early with error when there was a Multi-Path Timeout
         if (!!attemptFailures.find(n => isMppTimeout(n))) {
           return cbk([503, 'MultiPathPaymentTimeoutFailure']);
@@ -401,7 +474,7 @@ module.exports = args => {
           return cbk([503, 'RoutingFailureAttemptingMultiPathPayment']);
         }
 
-        return cbk(err, res);
+        return cbk(null, {routes: res.pay.filter(n => !!n)});
       });
     },
     (err, res) => {
@@ -414,14 +487,12 @@ module.exports = args => {
         return emitter.emit('error', err);
       }
 
-      const routes = res.filter(n => !!n);
-
       // Exit early with failure when there are no successful payment paths
-      if (!routes.length) {
+      if (!res.routes.length) {
         return emitter.emit('failure', {});
       }
 
-      return emitter.emit('success', {routes});
+      return emitter.emit('success', {routes: res.routes});
     });
   });
 

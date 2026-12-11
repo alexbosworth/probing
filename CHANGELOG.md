@@ -1,5 +1,12 @@
 # Versions
 
+## Version 7.2.0
+
+- `subscribeToMultiPathPay`: Add `lookup_timeout_ms` to limit the wait for the
+    status of a payment that may not have been sent
+- `subscribeToStreamingPay`: Add `max_timeout_height` to limit the timeout
+    height of probes and payments
+
 ## Version 7.1.1
 
 - `subscribeToStreamingPay`: Add method to stream a payment to a destination

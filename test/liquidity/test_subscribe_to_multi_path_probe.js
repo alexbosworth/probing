@@ -58,8 +58,11 @@ const makeLnd = overrides => {
     default: makeLndDefault({}),
     router: {
       buildRoute: ({}, cbk) => cbk('err'),
-      sendToRouteV2: ({}, cbk) => cbk(null, {
-        failure: {code: 'UNKNOWN_PAYMENT_HASH'},
+      sendToRouteV2: ({route}, cbk) => cbk(null, {
+        failure: {
+          code: 'UNKNOWN_PAYMENT_HASH',
+          failure_source_index: route.hops.length,
+        },
       }),
     },
   };

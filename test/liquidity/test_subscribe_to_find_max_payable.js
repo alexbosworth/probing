@@ -48,9 +48,12 @@ const makeArgs = overrides => {
       },
       router: {
         buildRoute: ({}, cbk) => cbk('err'),
-        sendToRouteV2: (args, cbk) => {
+        sendToRouteV2: ({route}, cbk) => {
           return cbk(null, {
-            failure: {code: 'UNKNOWN_PAYMENT_HASH'},
+            failure: {
+              code: 'UNKNOWN_PAYMENT_HASH',
+              failure_source_index: route.hops.length,
+            },
           });
         },
       },

@@ -222,7 +222,12 @@ const makeLnd = ({limit, outcomes, prior, state}) => {
           return cbk(null, {failure: {code: 'TEMPORARY_CHANNEL_FAILURE'}});
         }
 
-        return cbk(null, {failure: {code: 'UNKNOWN_PAYMENT_HASH'}});
+        return cbk(null, {
+          failure: {
+            code: 'UNKNOWN_PAYMENT_HASH',
+            failure_source_index: route.hops.length,
+          },
+        });
       },
       trackPaymentV2: args => {
         const emitter = new EventEmitter();
@@ -359,6 +364,7 @@ const makeInvoiceListener = args => {
 
     const {request} = makePaymentRequest({
       payment,
+      cltv_delta: !!args.cltv_deltas ? args.cltv_deltas[index] : undefined,
       created_at: isShortLived ? isoDate(createdAt) : undefined,
       expires_at: isShortLived ? isoDate(expiresAt) : undefined,
       id: !!args.is_same_id ? undefined : id,
@@ -634,6 +640,11 @@ const tests = [
     args: makeArgs({max_shard_mtokens: '99999999'}),
     description: 'The maximum shard must be at least the minimum shard',
     error: [400, 'ExpectedMaxShardAtLeastMinShardToSubscribeToStreamingPay'],
+  },
+  {
+    args: makeArgs({max_timeout_height: 0}),
+    description: 'A max timeout height must be a height',
+    error: [400, 'ExpectedValidMaxTimeoutHeightToSubscribeToStreamingPay'],
   },
   {
     description: 'One round pays everything, reusing the first invoice',
@@ -1734,6 +1745,53 @@ const tests = [
       route: makeRouteListener({
         routes: [[{channel: '0x0x9', public_key: destination}]],
       }),
+    }),
+  },
+  {
+    description: 'A route within the max timeout height is probed and paid',
+    expected: makeExpected({
+      success: {fee_mtokens: '0', mtokens: '100000000'},
+    }),
+    scenario: makeScenario({
+      args: makeArgs({max_timeout_height: bufferedTimeout}),
+    }),
+  },
+  {
+    description: 'A route over the max timeout height is not probed',
+    expected: makeExpected({
+      error: [503, 'ExceededMaxTimeoutHeight', {
+        fee_mtokens: '0',
+        mtokens: '0',
+        timeout: bufferedTimeout,
+      }],
+      evaluating: 1,
+      ids: [],
+      is_probe_identified: false,
+      paid: [],
+    }),
+    scenario: makeScenario({
+      args: makeArgs({max_timeout_height: bufferedTimeout - 1}),
+    }),
+  },
+  {
+    description: 'An invoice that takes the route over the max is not paid',
+    expected: makeExpected({
+      asked: ['250000000', '150000000'],
+      error: [503, 'ExceededMaxTimeoutHeight', {
+        fee_mtokens: '0',
+        mtokens: '0',
+        timeout: 54,
+      }],
+      evaluating: 2,
+      ids: [],
+      paid: [],
+    }),
+    scenario: makeScenario({
+      args: makeArgs({
+        max_timeout_height: bufferedTimeout,
+        mtokens: '250000000',
+      }),
+      invoice: makeInvoiceListener({cltv_deltas: [undefined, 50]}),
     }),
   },
   {

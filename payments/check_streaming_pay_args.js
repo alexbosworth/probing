@@ -1,4 +1,5 @@
 const defaultMinShardMtokens = '100000000';
+const isHeight = n => isInteger(n) && n > 0;
 const {isInteger} = Number;
 const isMtokens = n => typeof n === 'string' && /^\d+$/.test(n);
 const isWholeTokens = n => !(BigInt(n) % BigInt(1e3)) && !!BigInt(n);
@@ -9,6 +10,7 @@ const isWholeTokens = n => !(BigInt(n) % BigInt(1e3)) && !!BigInt(n);
     lnd: <Authenticated LND API Object>
     max_fee_rate: <Max Fee Rate Across All Payments Per Million Number>
     [max_shard_mtokens]: <Maximum Single Payment Millitokens String>
+    [max_timeout_height]: <Maximum CLTV Timeout Height Number>
     [min_shard_mtokens]: <Minimum Single Payment Millitokens String>
     mtokens: <Maximum Total Millitokens To Pay String>
   }
@@ -58,6 +60,12 @@ module.exports = args => {
 
   if (maxShard !== undefined && BigInt(maxShard) < BigInt(min)) {
     throw [400, 'ExpectedMaxShardAtLeastMinShardToSubscribeToStreamingPay'];
+  }
+
+  const maxHeight = args.max_timeout_height;
+
+  if (maxHeight !== undefined && !isHeight(maxHeight)) {
+    throw [400, 'ExpectedValidMaxTimeoutHeightToSubscribeToStreamingPay'];
   }
 
   return {min_mtokens: min};

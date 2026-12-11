@@ -47,9 +47,12 @@ const makeArgs = overrides => {
       },
       router: {
         buildRoute: ({}, cbk) => cbk('err'),
-        sendToRouteV2: (args, cbk) => {
+        sendToRouteV2: ({route}, cbk) => {
           return cbk(null, {
-            failure: {code: 'UNKNOWN_PAYMENT_HASH'},
+            failure: {
+              code: 'UNKNOWN_PAYMENT_HASH',
+              failure_source_index: route.hops.length,
+            },
           });
         },
       },
@@ -120,7 +123,9 @@ const makeLnd = ({payment, policies, sends}) => {
 
         const code = codes[min(sendCalls++, codes.length - 1)];
 
-        return cbk(null, {failure: {code}});
+        return cbk(null, {
+          failure: {code, failure_source_index: route.hops.length},
+        });
       },
     },
   };
@@ -233,8 +238,11 @@ const tests = [
           getInfo: ({}, cbk) => cbk('err'),
         },
         router: {
-          sendToRouteV2: ({}, cbk) => cbk(null, {
-            failure: {code: 'UNKNOWN_PAYMENT_HASH'},
+          sendToRouteV2: ({route}, cbk) => cbk(null, {
+            failure: {
+              code: 'UNKNOWN_PAYMENT_HASH',
+              failure_source_index: route.hops.length,
+            },
           }),
         },
       },

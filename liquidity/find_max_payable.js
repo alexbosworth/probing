@@ -34,6 +34,7 @@ const to = tokens => Math.max(2, tokens - Math.round(Math.random() * 20000));
     lnd: <Authenticated LND API Object>
     logger: <Winston Logger Object>
     max: <Max Attempt Tokens Number>
+    [max_timeout_height]: <Maximum CLTV Timeout Height Number>
     [minimum]: <Minimum To Probe First Tokens Number>
     [payment]: <Payment Identifier Hex String>
     [request]: <BOLT 11 Payment Request String>
@@ -142,6 +143,7 @@ module.exports = (args, cbk) => {
           cltv,
           lnd,
           tokens,
+          max_timeout_height: args.max_timeout_height,
           payment: args.payment,
         },
         cbk);
@@ -177,6 +179,7 @@ module.exports = (args, cbk) => {
           cltv,
           lnd,
           channels: getChannels.channels,
+          max_timeout_height: args.max_timeout_height,
           payment: args.payment,
           tokens: highest,
         },
@@ -248,6 +251,7 @@ module.exports = (args, cbk) => {
             cltv,
             lnd,
             tokens,
+            max_timeout_height: args.max_timeout_height,
             payment: args.payment,
           },
           (err, res) => {

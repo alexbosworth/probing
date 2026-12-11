@@ -31,6 +31,7 @@ const payWithTimeout = timeout => asyncTimeout(payViaRoutes, timeout);
     }]
     cltv: <Final CLTV Delta Number>
     lnd: <Authenticated LND API Object>
+    [max_timeout_height]: <Maximum CLTV Timeout Height Number>
     [mtokens]: <Payable Millitokens String>
     [payment]: <Payment Identifier Hex String>
     timeout: <Path Attempt Timeout Milliseconds Number>
@@ -137,13 +138,24 @@ module.exports = (args, cbk) => {
 
       // Attempt the route
       attempt: ['getRoute', 'route', ({getRoute, route}, cbk) => {
+        const attempting = getRoute || route;
+        const maxHeight = args.max_timeout_height;
+
+        // Exit early when the route would lock funds for too long
+        if (!!maxHeight && attempting.timeout > maxHeight) {
+          const {timeout} = attempting;
+
+          return cbk([503, 'ExceededMaxTimeoutHeight', {timeout}]);
+        }
+
         return payWithTimeout(args.timeout || pathfindingTimeoutMs)({
           lnd: args.lnd,
           pathfinding_timeout: pathfindingTimeoutMs,
-          routes: [getRoute || route],
+          routes: [attempting],
         },
         err => {
-          if (!!err && !isArray(err)) {
+          // Exit early when there is no failure that says how the probe went
+          if (!isArray(err)) {
             return cbk(null, {is_payable: false});
           }
 
@@ -153,11 +165,21 @@ module.exports = (args, cbk) => {
             return cbk([503, 'UnexpectedErrorCode', {err}]);
           }
 
-          const isPayable = code === invalidPaymentMessage;
+          // Exit early when the probe failed in a way that is not payable
+          if (code !== invalidPaymentMessage) {
+            return cbk(null, {is_payable: false});
+          }
+
+          const [,, {failures}] = err;
+
+          const [[,, {index}]] = failures.slice().reverse();
+
+          // Only the end of the route can say that the probe reached it
+          const isPayable = index === attempting.hops.length;
 
           return cbk(null, {
             is_payable: isPayable,
-            route: isPayable ? (getRoute || route) : undefined,
+            route: isPayable ? attempting : undefined,
           });
         });
       }],

@@ -63,7 +63,9 @@ const makeLnd = ({payment, sends}) => {
 
         const code = codes[min(probes.length, codes.length) - 1];
 
-        return cbk(null, {failure: {code}});
+        return cbk(null, {
+          failure: {code, failure_source_index: route.hops.length},
+        });
       },
     },
   };

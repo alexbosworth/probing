@@ -15,6 +15,7 @@ const {subscribeToStreamingPay} = require('./../../');
 const capacity = 1e6;
 const delay = 100;
 const interval = 100;
+const lowHeight = 1;
 const maxFeeRate = 1000;
 const minShardMtokens = '100000000';
 const mtokens = '1200000000';
@@ -48,6 +49,51 @@ test('Subscribe to streaming pay', async () => {
 
       return;
     });
+
+    // A stream stops before it probes a route that is over the max height
+    const capped = await new Promise(resolve => {
+      const attempted = [];
+
+      const sub = subscribeToStreamingPay({
+        lnd,
+        mtokens,
+        evaluation_delay_ms: delay,
+        max_fee_rate: maxFeeRate,
+        max_timeout_height: lowHeight,
+        min_shard_mtokens: minShardMtokens,
+      });
+
+      sub.on('waiting_for_invoice', ({mtokens}, cbk) => {
+        return createInvoice({mtokens, lnd: target.lnd}, cbk);
+      });
+
+      // The route is found without the max height, so the stream checks it
+      sub.on('waiting_for_route', (args, cbk) => {
+        return probeForRoute({
+          ...args,
+          lnd,
+          max_timeout_height: undefined,
+        },
+        cbk);
+      });
+
+      sub.on('waiting_for_payment', ({id}, cbk) => {
+        attempted.push(id);
+
+        return cbk([503, 'UnexpectedPaymentOverMaxTimeoutHeight']);
+      });
+
+      sub.once('error', error => resolve({attempted, error}));
+      sub.once('success', () => resolve({attempted}));
+
+      return;
+    });
+
+    const [, cappedMessage, cappedDetails] = capped.error;
+
+    strictSame(cappedMessage, 'ExceededMaxTimeoutHeight', 'Height is capped');
+    strictSame(cappedDetails.mtokens, '0', 'Nothing paid over the max height');
+    strictSame(capped.attempted, [], 'No payment over the max height');
 
     const announced = [];
     const payments = [];

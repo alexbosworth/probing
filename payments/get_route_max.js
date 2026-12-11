@@ -6,6 +6,7 @@ const findMaxPayable = require('./../liquidity/find_max_payable');
 
 const feeIncreasedError = 'FeeIncreasedOnChannel';
 const {isArray} = Array;
+const maxHeightError = 'ExceededMaxTimeoutHeight';
 const mtokensAsTokens = n => Number(BigInt(n) / BigInt(1e3));
 
 /** Get the most a route can carry
@@ -22,6 +23,7 @@ const mtokensAsTokens = n => Number(BigInt(n) / BigInt(1e3));
     }]
     lnd: <Authenticated LND API Object>
     max_mtokens: <Most To Pay Millitokens String>
+    [max_timeout_height]: <Maximum CLTV Timeout Height Number>
     min_mtokens: <Minimum Single Payment Millitokens String>
     payment: <Payment Identifier Hex String>
     [routes]: [[{
@@ -53,6 +55,7 @@ module.exports = (args, cbk) => {
           hops: args.hops,
           lnd: args.lnd,
           max: mtokensAsTokens(args.max_mtokens),
+          max_timeout_height: args.max_timeout_height,
           minimum: mtokensAsTokens(args.min_mtokens),
           payment: args.payment,
           routes: args.routes,
@@ -65,6 +68,11 @@ module.exports = (args, cbk) => {
         // Exit early when a fee went up during the search
         if (isArray(findMax.error) && findMax.error[1] === feeIncreasedError) {
           return cbk(null, {});
+        }
+
+        // Exit early when the route goes over the max timeout height
+        if (isArray(findMax.error) && findMax.error[1] === maxHeightError) {
+          return cbk(findMax.error);
         }
 
         if (!!findMax.error) {

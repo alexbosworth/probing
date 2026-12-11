@@ -76,6 +76,7 @@ Subscribe to a payment over multiple paths
       destination: <Destination Public Key Hex String>
       id: <Payment Hash Hex String>
       lnd: <Authenticated LND API Object>
+      [lookup_timeout_ms]: <Wait For Payment Status Milliseconds Number>
       [max_attempts]: <Maximum Routing Failure Retries Number>
       max_fee: <Maximum Total Fee Tokens>
       [max_timeout]: <Maximum Payment Expiration Height Number>
@@ -457,16 +458,23 @@ has no record of the payment.
 A failed payment makes later payments smaller. A first rejection by the
 destination gets a new invoice for the same amount instead, but every rejection
 counts as a failed payment. The stream ends when there is no route, when the
-invoice or route callback has an error, when the fee budget runs out, or when
-payments fail or invoices expire three times in a row at the same amount.
+invoice or route callback has an error, when the fee budget runs out, when a
+route goes over the max timeout height, or when payments fail or invoices
+expire three times in a row at the same amount.
 Errors carry the totals paid so far. The stream succeeds once less than a
 minimum payment, 100,000 sats by default, is left to pay.
+
+A route that can't carry a minimum payment, or where a fee went up during the
+search, is skipped and another route is asked for. There is no limit on how
+many routes are skipped, so keep a deadline in the `waiting_for_route` listener
+and call back without a route once it passes.
 
     {
       [evaluation_delay_ms]: <Evaluation Delay Milliseconds Number>
       lnd: <Authenticated LND API Object>
       max_fee_rate: <Max Fee Rate Across All Payments Per Million Number>
       [max_shard_mtokens]: <Maximum Single Payment Millitokens String>
+      [max_timeout_height]: <Maximum CLTV Timeout Height Number>
       [min_shard_mtokens]: <Smallest Invoice To Ask For Millitokens String>
       mtokens: <Maximum Total Millitokens To Pay String>
     }
@@ -542,6 +550,7 @@ minimum payment, 100,000 sats by default, is left to pay.
         bit: <Feature Bit Number>
       }]
       max_fee_mtokens: <Maximum Fee For Minimum Payment Millitokens String>
+      [max_timeout_height]: <Maximum CLTV Timeout Height Number>
       mtokens: <Minimum Payment Millitokens String>
       payment: <Payment Identifier Hex String>
       [routes]: [[{
@@ -569,6 +578,9 @@ Example:
 const {payViaRoutes, probeForRoute} = require('ln-service');
 const {subscribeToStreamingPay} = require('probing');
 
+// Stop looking for routes after ten minutes
+const deadline = Date.now() + 1000 * 60 * 10;
+
 const sub = subscribeToStreamingPay({lnd, max_fee_rate: 500, mtokens});
 
 // Get an invoice for an amount from the LNURL service
@@ -576,6 +588,11 @@ sub.on('waiting_for_invoice', ({mtokens}, cbk) => getRequest({mtokens}, cbk));
 
 // Find a route to the destination, through the same lnd
 sub.on('waiting_for_route', (args, cbk) => {
+  // Calling back without a route ends the stream with NoRouteFound
+  if (Date.now() > deadline) {
+    return cbk();
+  }
+
   return probeForRoute({...args, ignore, lnd}, cbk);
 });
 

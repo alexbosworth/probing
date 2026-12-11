@@ -51,15 +51,22 @@ const smaller = (a, b) => a < b ? a : b;
   destination gets a new invoice for the same amount instead, but every
   rejection counts as a failed payment. The stream ends when there is no route,
   when the invoice or route callback has an error, when the fee budget runs
-  out, or when payments fail or invoices expire three times in a row at the
-  same amount. Errors carry the totals paid so far. The stream succeeds once
-  less than a minimum payment, 100,000 sats by default, is left to pay.
+  out, when a route goes over the max timeout height, or when payments fail or
+  invoices expire three times in a row at the same amount. Errors carry the
+  totals paid so far. The stream succeeds once less than a minimum payment,
+  100,000 sats by default, is left to pay.
+
+  A route that can't carry a minimum payment, or where a fee went up during
+  the search, is skipped and another route is asked for. There is no limit on
+  how many routes are skipped, so keep a deadline in the `waiting_for_route`
+  listener and call back without a route once it passes.
 
   {
     [evaluation_delay_ms]: <Evaluation Delay Milliseconds Number>
     lnd: <Authenticated LND API Object>
     max_fee_rate: <Max Fee Rate Across All Payments Per Million Number>
     [max_shard_mtokens]: <Maximum Single Payment Millitokens String>
+    [max_timeout_height]: <Maximum CLTV Timeout Height Number>
     [min_shard_mtokens]: <Smallest Invoice To Ask For Millitokens String>
     mtokens: <Maximum Total Millitokens To Pay String>
   }
@@ -135,6 +142,7 @@ const smaller = (a, b) => a < b ? a : b;
       bit: <Feature Bit Number>
     }]
     max_fee_mtokens: <Maximum Fee For Minimum Payment Millitokens String>
+    [max_timeout_height]: <Maximum CLTV Timeout Height Number>
     mtokens: <Minimum Payment Millitokens String>
     payment: <Payment Identifier Hex String>
     [routes]: [[{
@@ -333,6 +341,7 @@ module.exports = args => {
           destination: routeTarget.destination,
           features: routeTarget.features,
           max_fee_mtokens: budget.max_fee_mtokens,
+          max_timeout_height: args.max_timeout_height,
           mtokens: min.toString(),
           payment: routeTarget.payment,
           routes: routeTarget.routes,
@@ -391,6 +400,7 @@ module.exports = args => {
           delay: args.evaluation_delay_ms,
           lnd: args.lnd,
           max_mtokens: max,
+          max_timeout_height: args.max_timeout_height,
           min_mtokens: min.toString(),
           payment: routeTarget.payment,
           routes: !!hints.length ? hints : undefined,
@@ -529,6 +539,15 @@ module.exports = args => {
         }
 
         const {route} = getPaymentRoute.value;
+
+        const maxHeight = args.max_timeout_height;
+
+        // Exit with error when the route would lock funds for too long
+        if (!!maxHeight && route.timeout > maxHeight) {
+          const {timeout} = route;
+
+          return cbk([503, 'ExceededMaxTimeoutHeight', {timeout}]);
+        }
 
         const budget = isWithinFeeBudget({
           fee_mtokens: route.fee_mtokens,
