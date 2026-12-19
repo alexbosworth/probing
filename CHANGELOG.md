@@ -1,6 +1,6 @@
 # Versions
 
-## Version 7.2.0
+## Version 7.2.1
 
 - `subscribeToMultiPathPay`: Add `lookup_timeout_ms` to limit the wait for the
     status of a payment that may not have been sent

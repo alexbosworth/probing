@@ -146,9 +146,18 @@ test('Subscribe to streaming pay', async () => {
 
     strictSame(remainder < BigInt(minShardMtokens), true, 'Paid nearly all');
 
-    // The destination received everything that was paid
-    const {invoices} = await getInvoices({lnd: target.lnd});
+    // The destination can still be settling after the payments are paid
+    const {invoices} = await asyncRetry({interval, times}, async () => {
+      const got = await getInvoices({lnd: target.lnd});
 
+      if (!!got.invoices.find(n => !!n.is_confirming)) {
+        throw new Error('ExpectedDestinationFinishedSettling');
+      }
+
+      return got;
+    });
+
+    // The destination received everything that was paid
     const settled = invoices.filter(n => !!n.is_confirmed);
 
     const received = sumOf(settled.map(n => n.received_mtokens)).toString();

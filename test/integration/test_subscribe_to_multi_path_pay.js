@@ -172,7 +172,16 @@ test('Subscribe to multi path pay', async () => {
 
     strictSame(isWithinFee, true, 'Fees are within the max fee');
 
-    const received = await getInvoice({id: request.id, lnd: target.lnd});
+    // The destination can still be settling after the payment is seen as paid
+    const received = await asyncRetry({interval, times}, async () => {
+      const got = await getInvoice({id: request.id, lnd: target.lnd});
+
+      if (!!got.is_confirming) {
+        throw new Error('ExpectedDestinationFinishedSettling');
+      }
+
+      return got;
+    });
 
     strictSame(received.is_confirmed, true, 'Destination was paid');
     strictSame(received.received_mtokens, request.mtokens, 'Got the total');
